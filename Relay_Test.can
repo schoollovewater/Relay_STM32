@@ -1,0 +1,47 @@
+/*@!Encoding:1252*/
+/* ============================================================================
+ * TEST MODULE MAU: KIEM TRA BOARD 8 RELAY TRONG CANOE (Limo_Mixed_1)
+ * Them file nay vao Test Setup trong CVC_LimoGreen.cfg de chay test nhanh.
+ * ============================================================================ */
+
+includes
+{
+  #include "..\Libraries\Relay_Lib.cin"
+}
+
+variables
+{
+}
+
+testcase TC_Relay_BasicCheck()
+{
+  testCaseTitle("TC_Relay_BasicCheck", "Kiem tra ket noi va dong/ngat Relay tren COM4");
+
+  Relay_Init();
+  Relay_Ping();
+
+  /* Test kenh 1 (MHU Power) */
+  Relay_On(RELAY_CH_MHU_PWR);
+  testWaitForTimeout(1000);
+  Relay_Off(RELAY_CH_MHU_PWR);
+  testWaitForTimeout(500);
+
+  /* Test kenh 2 (Tin hieu phanh - dap phanh 500ms) */
+  Relay_Pulse(RELAY_CH_BRAKE, 500);
+  testWaitForTimeout(1000);
+
+  /* Test Cycle nguon MHU (ngat 1s roi tu bat lai) */
+  Relay_On(RELAY_CH_MHU_PWR);
+  testWaitForTimeout(500);
+  Relay_Cycle(RELAY_CH_MHU_PWR, 1000);
+  testWaitForTimeout(1500);
+
+  /* Dua ve trang thai an toan */
+  Relay_AllOff();
+  Relay_Deinit();
+}
+
+void MainTest()
+{
+  TC_Relay_BasicCheck();
+}

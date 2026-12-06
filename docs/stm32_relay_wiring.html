@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .wire { transition: opacity 0.18s ease, stroke-width 0.18s ease; cursor: pointer; }
+    .wire:hover { stroke-width: 4.5 !important; }
+    .dimmed { opacity: 0.14 !important; }
+    .highlighted { opacity: 1 !important; stroke-width: 4.5 !important; }
+  </style>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="py-2 space-y-2">
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)] text-xs">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button onclick="setFilter('all')" id="btn-all" class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">Tất cả 11 dây</button>
+        <button onclick="setFilter('power')" id="btn-power" class="px-2.5 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]">Chỉ nguồn (3.3V + 5V + GND)</button>
+        <button onclick="setFilter('quick')" id="btn-quick" class="px-2.5 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]">Test nhanh 2 kênh (IN1-IN2)</button>
+      </div>
+      <span id="wire-info" class="font-mono text-[var(--muted-foreground)]">Di chuột vào từng dây để xem chân cắm</span>
+    </div>
+
+    <div class="w-full overflow-x-auto">
+      <svg id="diagram" viewBox="0 0 760 415" class="w-full max-w-[760px] h-auto select-none">
+        <!-- ===================== BO 8 RELAY (BEN TRAI) ===================== -->
+        <rect x="14" y="14" width="222" height="386" rx="8" fill="#153866" stroke="#2c5a99" stroke-width="2" />
+        <text x="125" y="31" text-anchor="middle" fill="#93c5fd" font-size="11" font-weight="bold">BO 8 RELAY (BÊN TRÁI)</text>
+
+        <g id="relays"></g>
+
+        <!-- Cum Jumper vang (RUT RA!) -->
+        <rect x="176" y="38" width="54" height="44" rx="4" fill="#7f1d1d" stroke="#f87171" stroke-width="1.5" stroke-dasharray="3,2" />
+        <text x="203" y="51" text-anchor="middle" fill="#fecaca" font-size="8" font-weight="bold">RÚT JUMPER</text>
+        <text x="203" y="62" text-anchor="middle" fill="#fde047" font-size="8.5" font-weight="bold">JD-VCC</text>
+        <text x="203" y="74" text-anchor="middle" fill="#fca5a5" font-size="7.5">(Cấp +5V)</text>
+
+        <!-- Hang 10 chan cam tren bo Relay -->
+        <rect x="196" y="92" width="32" height="284" rx="4" fill="#0f172a" stroke="#475569" stroke-width="1" />
+
+        <!-- ===================== STM32F103C8T6 BLUE PILL (BEN PHAI) ===================== -->
+        <!-- 4 chan SWD tren dinh (de nap ST-Link) -->
+        <rect x="556" y="10" width="76" height="24" rx="3" fill="#1e293b" stroke="#64748b" stroke-width="1.2" />
+        <text x="594" y="25" text-anchor="middle" fill="#cbd5e1" font-size="8.5" font-weight="bold">SWD (ST-Link)</text>
+
+        <!-- Than bo STM32 -->
+        <rect x="492" y="36" width="204" height="332" rx="8" fill="#102a5c" stroke="#3b82f6" stroke-width="2" />
+
+        <!-- Chip STM32 giua bo -->
+        <rect x="564" y="162" width="60" height="60" rx="3" fill="#1e293b" stroke="#94a3b8" stroke-width="1.2" transform="rotate(45 594 192)" />
+        <text x="594" y="189" text-anchor="middle" fill="#e2e8f0" font-size="9.5" font-weight="bold">STM32</text>
+        <text x="594" y="201" text-anchor="middle" fill="#93c5fd" font-size="8">F103C8T6</text>
+
+        <!-- Cong USB-C o day (dung goc anh Ima.jpg) -->
+        <rect x="566" y="360" width="56" height="34" rx="4" fill="#cbd5e1" stroke="#64748b" stroke-width="1.5" />
+        <text x="594" y="380" text-anchor="middle" fill="#0f172a" font-size="9.5" font-weight="bold">USB-C</text>
+
+        <!-- Hang chan TRAI STM32 -->
+        <rect x="498" y="64" width="44" height="290" rx="3" fill="#0f172a" stroke="#334155" stroke-width="1" />
+        <!-- Hang chan PHAI STM32 -->
+        <rect x="646" y="64" width="44" height="120" rx="3" fill="#0f172a" stroke="#334155" stroke-width="1" />
+
+        <text x="594" y="54" text-anchor="middle" fill="#7dd3fc" font-size="9.5" font-weight="bold">BLUE PILL (Đúng chiều ảnh)</text>
+
+        <g id="pins-layer"></g>
+        <g id="wires-layer"></g>
+      </svg>
+    </div>
+  </div>
+
+  <script>
+    const svgNS = "http://www.w3.org/2000/svg";
+    function el(tag, attrs, parent) {
+      const node = document.createElementNS(svgNS, tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+      if (parent) parent.appendChild(node);
+      return node;
+    }
+
+    // 8 cuc relay xanh (Kenh 8 tren -> Kenh 1 duoi)
+    const relaysG = document.getElementById("relays");
+    for (let i = 0; i < 8; i++) {
+      const ch = 8 - i;
+      const y = 40 + i * 44;
+      el("rect", { x: 24, y, width: 106, height: 37, rx: 4, fill: "#2563eb", stroke: "#60a5fa", "stroke-width": 1.2 }, relaysG);
+      el("text", { x: 77, y: y + 22, "text-anchor": "middle", fill: "#ffffff", "font-size": 11, "font-weight": "bold" }, relaysG).textContent = `Kênh ${ch}`;
+    }
+
+    const pinsG = document.getElementById("pins-layer");
+
+    // Chan JD-VCC o cho jumper vang
+    el("circle", { cx: 226, cy: 62, r: 4.5, fill: "#ef4444", stroke: "#fef08a", "stroke-width": 1.2 }, pinsG);
+
+    // 10 chan Relay (tren xuong duoi)
+    const relayPins = [
+      { id: "VCC", label: "VCC", y: 106, color: "#fb923c" },
+      { id: "IN8", label: "IN8", y: 133, color: "#a855f7" },
+      { id: "IN7", label: "IN7", y: 160, color: "#6366f1" },
+      { id: "IN6", label: "IN6", y: 187, color: "#0ea5e9" },
+      { id: "IN5", label: "IN5", y: 214, color: "#14b8a6" },
+      { id: "IN4", label: "IN4", y: 241, color: "#22c55e" },
+      { id: "IN3", label: "IN3", y: 268, color: "#eab308" },
+      { id: "IN2", label: "IN2", y: 295, color: "#f97316" },
+      { id: "IN1", label: "IN1", y: 322, color: "#ec4899" },
+      { id: "GND", label: "GND", y: 356, color: "#94a3b8" }
+    ];
+    relayPins.forEach(p => {
+      el("circle", { cx: 218, cy: p.y, r: 4.5, fill: p.color, stroke: "#fff", "stroke-width": 1 }, pinsG);
+      el("text", { x: 190, y: p.y + 4, "text-anchor": "end", fill: "#e2e8f0", "font-size": 10, "font-weight": "bold" }, pinsG).textContent = p.label;
+    });
+
+    // Hang chan TRAI STM32 (dung thu tu tren anh Ima.jpg: A0 tren -> A7 duoi -> 3.3 -> GND)
+    const stmLeftPins = [
+      { id: "A0",  label: "A0",  y: 84,  color: "#ec4899" },
+      { id: "A1",  label: "A1",  y: 110, color: "#f97316" },
+      { id: "A2",  label: "A2",  y: 136, color: "#eab308" },
+      { id: "A3",  label: "A3",  y: 162, color: "#22c55e" },
+      { id: "A4",  label: "A4",  y: 188, color: "#14b8a6" },
+      { id: "A5",  label: "A5",  y: 214, color: "#0ea5e9" },
+      { id: "A6",  label: "A6",  y: 240, color: "#6366f1" },
+      { id: "A7",  label: "A7",  y: 266, color: "#a855f7" },
+      { id: "3V3", label: "3.3", y: 308, color: "#fb923c" },
+      { id: "GND", label: "GND", y: 336, color: "#94a3b8" }
+    ];
+    stmLeftPins.forEach(p => {
+      el("circle", { cx: 508, cy: p.y, r: 4.5, fill: p.color, stroke: "#fff", "stroke-width": 1 }, pinsG);
+      el("text", { x: 519, y: p.y + 4, fill: "#ffffff", "font-size": 10, "font-weight": "bold" }, pinsG).textContent = p.label;
+    });
+
+    // Hang chan PHAI STM32 (3.3, GND, 5V o tren cung ben phai)
+    const stmRightPins = [
+      { label: "3.3", y: 84,  active: false },
+      { label: "GND", y: 110, active: false },
+      { label: "5V",  y: 136, active: true, color: "#ef4444" }
+    ];
+    stmRightPins.forEach(p => {
+      el("circle", { cx: 680, cy: p.y, r: 4.5, fill: p.active ? p.color : "#334155", stroke: p.active ? "#fff" : "#64748b", "stroke-width": 1 }, pinsG);
+      el("text", { x: 670, y: p.y + 4, "text-anchor": "end", fill: p.active ? "#ffffff" : "#64748b", "font-size": 10, "font-weight": p.active ? "bold" : "normal" }, pinsG).textContent = p.label;
+    });
+
+    // 11 day noi
+    const wiresG = document.getElementById("wires-layer");
+    const wireDefs = [
+      { id: "JDVCC", group: "power", color: "#ef4444", path: "M 230 62 C 380 22, 620 22, 718 62 L 718 136 L 685 136", desc: "NGUỒN CUỘN HÚT (+5V): Rút jumper vàng, nối [JD-VCC] → STM32 [5V] (hoặc nguồn ngoài +5V 2A)" },
+      { id: "VCC",   group: "power", color: "#fb923c", path: "M 222 106 C 310 106, 330 308, 503 308", desc: "NGUỒN LOGIC (+3.3V): Relay [VCC] (hàng 10 chân) → STM32 [3.3] (bên trái dưới)" },
+      { id: "GND",   group: "power", color: "#94a3b8", path: "M 222 356 C 340 356, 390 336, 503 336", desc: "MASS CHUNG (GND): Relay [GND] → STM32 [GND]" },
+      { id: "IN1",   group: "quick", color: "#ec4899", path: "M 222 322 C 330 322, 360 84, 503 84",   desc: "Kênh 1 (Phanh): Relay [IN1] → STM32 [A0]" },
+      { id: "IN2",   group: "quick", color: "#f97316", path: "M 222 295 C 335 295, 368 110, 503 110", desc: "Kênh 2 (MHU): Relay [IN2] → STM32 [A1]" },
+      { id: "IN3",   group: "sig",   color: "#eab308", path: "M 222 268 C 340 268, 376 136, 503 136", desc: "Kênh 3: Relay [IN3] → STM32 [A2]" },
+      { id: "IN4",   group: "sig",   color: "#22c55e", path: "M 222 241 C 345 241, 384 162, 503 162", desc: "Kênh 4: Relay [IN4] → STM32 [A3]" },
+      { id: "IN5",   group: "sig",   color: "#14b8a6", path: "M 222 214 C 350 214, 392 188, 503 188", desc: "Kênh 5: Relay [IN5] → STM32 [A4]" },
+      { id: "IN6",   group: "sig",   color: "#0ea5e9", path: "M 222 187 C 355 187, 400 214, 503 214", desc: "Kênh 6: Relay [IN6] → STM32 [A5]" },
+      { id: "IN7",   group: "sig",   color: "#6366f1", path: "M 222 160 C 360 160, 408 240, 503 240", desc: "Kênh 7: Relay [IN7] → STM32 [A6]" },
+      { id: "IN8",   group: "sig",   color: "#a855f7", path: "M 222 133 C 365 133, 416 266, 503 266", desc: "Kênh 8: Relay [IN8] → STM32 [A7]" }
+    ];
+
+    const wireEls = [];
+    const infoEl = document.getElementById("wire-info");
+
+    wireDefs.forEach(w => {
+      const p = el("path", {
+        d: w.path,
+        fill: "none",
+        stroke: w.color,
+        "stroke-width": 2.6,
+        "stroke-linecap": "round",
+        class: "wire",
+        "data-id": w.id,
+        "data-group": w.group
+      }, wiresG);
+      p.addEventListener("mouseenter", () => {
+        infoEl.textContent = w.desc;
+        wireEls.forEach(x => {
+          if (x === p) { x.classList.add("highlighted"); x.classList.remove("dimmed"); }
+          else { x.classList.add("dimmed"); x.classList.remove("highlighted"); }
+        });
+      });
+      p.addEventListener("mouseleave", () => applyFilter(currentFilter));
+      wireEls.push(p);
+    });
+
+    let currentFilter = "all";
+    function applyFilter(mode) {
+      currentFilter = mode;
+      wireEls.forEach(p => {
+        p.classList.remove("highlighted", "dimmed");
+        const grp = p.getAttribute("data-group");
+        if (mode === "power" && grp !== "power") p.classList.add("dimmed");
+        if (mode === "quick" && grp !== "power" && grp !== "quick") p.classList.add("dimmed");
+      });
+      if (mode === "all") infoEl.textContent = "Đang hiện cả 11 dây — di chuột vào dây để xem chi tiết";
+      if (mode === "power") infoEl.textContent = "QUAN TRỌNG: Rút jumper vàng! JD-VCC → 5V, VCC → 3.3V, GND → GND";
+      if (mode === "quick") infoEl.textContent = "Test nhanh 2 kênh: 3 dây nguồn + IN1 → A0, IN2 → A1";
+    }
+
+    function setFilter(mode) {
+      ["all", "power", "quick"].forEach(m => {
+        const b = document.getElementById("btn-" + m);
+        b.className = (m === mode)
+          ? "px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium"
+          : "px-2.5 py-1 rounded bg-[var(--secondary)] text-[var(--secondary-foreground)]";
+      });
+      applyFilter(mode);
+    }
+  </script>
+</body>
+</html>

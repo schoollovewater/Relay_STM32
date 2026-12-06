@@ -1,0 +1,9 @@
+build_stm32/
+__pycache__/
+*.pyc
+*.bin
+*.elf
+*.hex
+*.map
+.DS_Store
+Thumbs.db

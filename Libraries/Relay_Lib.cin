@@ -1,0 +1,372 @@
+/*@!Encoding:1252*/
+/* ============================================================================
+ * THU VIEN CAPL: DIEU KHIEN BOARD 8 RELAY (ARDUINO UNO / STM32) QUA RS232
+ * Vi tri: C:\Tool\Limo_Mixed_1\Libraries\Relay_Lib.cin
+ *
+ * Cach tich hop vao bat ky file .can nao trong Limo_Mixed_1:
+ *   - Tu thu muc goc (VD: Deep_sleep.can):
+ *       includes { #include "Libraries\Relay_Lib.cin" }
+ *   - Tu thu muc con (VD: Funtion_test\Test_funtion.can, Relay_Control\Relay_Test.can):
+ *       includes { #include "..\Libraries\Relay_Lib.cin" }
+ *
+ * Danh sach ham goi nhanh:
+ *   Relay_Init()                 // Mo COM4 (115200 8N1) + doi Arduino boot
+ *   Relay_Ping()                 // Kiem tra ket noi board
+ *   Relay_On(ch)                 // Bat kenh 1..8 (VD: Relay_On(1) cap nguon MHU)
+ *   Relay_Off(ch)                // Tat kenh 1..8
+ *   Relay_AllOff()               // Tat toan bo 8 kenh (an toan)
+ *   Relay_Pulse(ch, ms)          // Bat trong <ms> roi tu tat (VD: dap phanh)
+ *   Relay_Cycle(ch, ms)          // Ngat trong <ms> roi tu bat lai (VD: reboot MHU)
+ *   Relay_Deinit()               // Dong cong COM khi ket thuc
+ * ============================================================================ */
+
+variables
+{
+  /* Doi so cong COM dung theo bo dang dung: 4 = Arduino Uno | 6 = STM32F103C8T6 */
+  const dword RELAY_COM_PORT    = 6;
+  const long  RELAY_BAUDRATE    = 115200;
+  const int   RELAY_DATA_BITS   = 8;
+  const int   RELAY_STOP_BITS   = 1;
+  const int   RELAY_PARITY      = 0;     /* 0 = None */
+  const dword RELAY_BOOT_WAITMS = 2000;  /* Arduino Uno: 2000ms | STM32: 100ms */
+  const int   RELAY_MAX_RETRIES = 3;     /* So lan gui lai truoc khi tu dong mo lai cong COM */
+  const dword RELAY_CMD_TIMEOUT = 800;   /* Timeout moi lan gui lenh (ms) */
+
+  /* Dat ten kenh cho de doc trong test case (khop day cam thuc te) */
+  const int RELAY_CH_BRAKE      = 1;     /* Kenh 1 (IN1 -> D2): Tin hieu phanh 12V */
+  const int RELAY_CH_MHU_PWR    = 2;     /* Kenh 2 (IN2 -> D3): Nguon 12V MHU */
+
+  byte g_relayPortOpen = 0;
+  byte g_relayRxBuf[128];
+  char g_relayAccumBuf[128];
+  int  g_relayAccumLen = 0;
+  char g_relayLastResp[128];
+  byte g_relayRespReceived = 0;
+}
+
+on preStop
+{
+  if (g_relayPortOpen == 1)
+  {
+    RS232Close(RELAY_COM_PORT);
+    g_relayPortOpen = 0;
+    write("[RELAY] Closed COM%d", RELAY_COM_PORT);
+  }
+}
+
+RS232OnReceive(dword port, byte buffer[], dword number)
+{
+  dword i;
+  byte  b;
+
+  if (port != RELAY_COM_PORT)
+  {
+    return;
+  }
+
+  /* Gom byte theo tung dong ket thuc bang '\n' de tranh tach goi UART */
+  for (i = 0; i < number; i++)
+  {
+    b = buffer[i];
+    if (b == 0x0D) /* bo qua '\r' */
+    {
+      continue;
+    }
+    if (b == 0x0A) /* '\n' -> ket thuc 1 dong phan hoi hoan chinh */
+    {
+      g_relayAccumBuf[g_relayAccumLen] = 0;
+      if (g_relayAccumLen > 0)
+      {
+        write("[RELAY RX] %s", g_relayAccumBuf);
+        /* Chi chap nhan dong phan hoi lenh (OK / ERR), bo qua banner READY luc boot */
+        if ((strncmp(g_relayAccumBuf, "OK", 2) == 0) || (strncmp(g_relayAccumBuf, "ERR", 3) == 0))
+        {
+          strncpy(g_relayLastResp, g_relayAccumBuf, elcount(g_relayLastResp));
+          g_relayRespReceived = 1;
+        }
+      }
+      g_relayAccumLen = 0;
+    }
+    else if (g_relayAccumLen < (elcount(g_relayAccumBuf) - 1))
+    {
+      g_relayAccumBuf[g_relayAccumLen] = (char)b;
+      g_relayAccumLen++;
+    }
+  }
+
+  /* Tiep tuc lang nghe goi tin tiep theo */
+  RS232Receive(RELAY_COM_PORT, g_relayRxBuf, elcount(g_relayRxBuf));
+}
+
+RS232OnError(dword port, dword errorFlags)
+{
+  if (port == RELAY_COM_PORT)
+  {
+    write("[RELAY ERROR] COM%d errorFlags=0x%X", port, errorFlags);
+    /* Kich hoat lai luong nhan neu cong van dang mo de khong bi chet RX sau loi nho */
+    if (g_relayPortOpen == 1)
+    {
+      g_relayAccumLen = 0;
+      RS232Receive(RELAY_COM_PORT, g_relayRxBuf, elcount(g_relayRxBuf));
+    }
+  }
+}
+
+/* ============================================================================
+ * HAM LOI (TRA VE 1 = THANH CONG, 0 = THAT BAI)
+ * ============================================================================ */
+
+byte Relay_OpenPort()
+{
+  if (g_relayPortOpen == 1)
+  {
+    return 1;
+  }
+
+  if (rs232Open(RELAY_COM_PORT) == 1)
+  {
+    if (RS232Configure(RELAY_COM_PORT, RELAY_BAUDRATE, RELAY_DATA_BITS, RELAY_STOP_BITS, RELAY_PARITY) == 1)
+    {
+      g_relayAccumLen = 0;
+      g_relayRespReceived = 0;
+      RS232Receive(RELAY_COM_PORT, g_relayRxBuf, elcount(g_relayRxBuf));
+      testWaitForTimeout(RELAY_BOOT_WAITMS);
+      g_relayAccumLen = 0;
+      g_relayRespReceived = 0;
+      g_relayPortOpen = 1;
+      write("[RELAY] Init COM%d OK (%ld 8N1)", RELAY_COM_PORT, RELAY_BAUDRATE);
+      return 1;
+    }
+  }
+
+  g_relayPortOpen = 0;
+  write("[RELAY] ERROR: Cannot open/configure COM%d", RELAY_COM_PORT);
+  return 0;
+}
+
+void Relay_ClosePort()
+{
+  if (g_relayPortOpen == 1)
+  {
+    RS232Close(RELAY_COM_PORT);
+    g_relayPortOpen = 0;
+    write("[RELAY] Closed COM%d", RELAY_COM_PORT);
+  }
+}
+
+byte Relay_SendCmdOnce(char cmdStr[], dword timeoutMs)
+{
+  byte  txBuf[64];
+  int   len;
+  int   i;
+  dword elapsed;
+
+  if (g_relayPortOpen == 0)
+  {
+    return 0;
+  }
+
+  len = strlen(cmdStr);
+  if (len > 60)
+  {
+    return 0;
+  }
+
+  for (i = 0; i < len; i++)
+  {
+    txBuf[i] = (byte)cmdStr[i];
+  }
+  txBuf[len] = 0x0A; /* '\n' */
+  len++;
+
+  g_relayAccumLen     = 0;
+  g_relayRespReceived = 0;
+  g_relayLastResp[0]  = 0;
+
+  write("[RELAY TX] %s", cmdStr);
+  if (RS232Send(RELAY_COM_PORT, txBuf, len) != 1)
+  {
+    write("[RELAY] RS232Send failed for: %s", cmdStr);
+    return 0;
+  }
+
+  elapsed = 0;
+  while (elapsed < timeoutMs)
+  {
+    if (g_relayRespReceived == 1)
+    {
+      if (strstr(g_relayLastResp, "OK") >= 0)
+      {
+        return 1;
+      }
+      return 0;
+    }
+    testWaitForTimeout(10);
+    elapsed += 10;
+  }
+
+  write("[RELAY] Timeout waiting response for: %s", cmdStr);
+  return 0;
+}
+
+byte Relay_SendCmd(char cmdStr[], dword timeoutMs)
+{
+  int attempt;
+
+  /* Neu cong chua mo thi tu dong mo */
+  if (g_relayPortOpen == 0)
+  {
+    write("[RELAY] Port chua mo -> tu dong goi Relay_OpenPort()...");
+    if (Relay_OpenPort() != 1)
+    {
+      return 0;
+    }
+  }
+
+  /* Thu gui toi da RELAY_MAX_RETRIES lan */
+  for (attempt = 1; attempt <= RELAY_MAX_RETRIES; attempt++)
+  {
+    if (Relay_SendCmdOnce(cmdStr, timeoutMs) == 1)
+    {
+      return 1;
+    }
+
+    if (attempt < RELAY_MAX_RETRIES)
+    {
+      write("[RELAY] Retry %d/%d for: %s", attempt + 1, RELAY_MAX_RETRIES, cmdStr);
+      RS232Receive(RELAY_COM_PORT, g_relayRxBuf, elcount(g_relayRxBuf));
+      testWaitForTimeout(100);
+    }
+  }
+
+  /* Neu het so lan retry van fail -> dong va mo lai cong COM (Auto-Recovery) */
+  write("[RELAY] All retries failed -> Auto-reopening COM%d...", RELAY_COM_PORT);
+  Relay_ClosePort();
+  testWaitForTimeout(300);
+
+  if (Relay_OpenPort() == 1)
+  {
+    if (Relay_SendCmdOnce(cmdStr, timeoutMs) == 1)
+    {
+      write("[RELAY] Auto-recovery OK for: %s", cmdStr);
+      return 1;
+    }
+  }
+
+  write("[RELAY] ERROR: Command failed even after COM%d reopen: %s", RELAY_COM_PORT, cmdStr);
+  return 0;
+}
+
+/* Cac ham thuong (goi duoc o moi noi trong MainTest / void function, khong can testcase) */
+byte Relay_SetOn(int ch)
+{
+  char cmd[32];
+  snprintf(cmd, elcount(cmd), "ON %d", ch);
+  return Relay_SendCmd(cmd, RELAY_CMD_TIMEOUT);
+}
+
+byte Relay_SetOff(int ch)
+{
+  char cmd[32];
+  snprintf(cmd, elcount(cmd), "OFF %d", ch);
+  return Relay_SendCmd(cmd, RELAY_CMD_TIMEOUT);
+}
+
+byte Relay_SetAllOff()
+{
+  return Relay_SendCmd("ALL OFF", RELAY_CMD_TIMEOUT);
+}
+
+byte Relay_DoPulse(int ch, dword durationMs)
+{
+  char cmd[32];
+  snprintf(cmd, elcount(cmd), "PULSE %d %lu", ch, durationMs);
+  return Relay_SendCmd(cmd, RELAY_CMD_TIMEOUT);
+}
+
+byte Relay_DoCycle(int ch, dword offDurationMs)
+{
+  char cmd[32];
+  snprintf(cmd, elcount(cmd), "CYCLE %d %lu", ch, offDurationMs);
+  return Relay_SendCmd(cmd, RELAY_CMD_TIMEOUT);
+}
+
+/* Doc dien ap (V) va dong (mA) tu INA219 -> tra ve 1 neu OK, chuoi ket qua luu trong g_relayLastResp */
+byte Relay_ReadPower()
+{
+  return Relay_SendCmd("READ_PWR", RELAY_CMD_TIMEOUT);
+}
+
+/* ============================================================================
+ * TESTFUNCTION GOI TRUC TIEP TRONG CANOE TEST MODULE (TU GHI PASS/FAIL REPORT)
+ * ============================================================================ */
+
+testfunction Relay_Init()
+{
+  if (Relay_OpenPort() == 1)
+    testStepPass("Relay_Init", "Opened COM%d successfully", RELAY_COM_PORT);
+  else
+    testStepFail("Relay_Init", "Failed to open/configure COM%d", RELAY_COM_PORT);
+}
+
+testfunction Relay_Deinit()
+{
+  Relay_ClosePort();
+  testStepPass("Relay_Deinit", "Closed COM%d", RELAY_COM_PORT);
+}
+
+testfunction Relay_Ping()
+{
+  if (Relay_SendCmd("PING", 500) == 1)
+    testStepPass("Relay_Ping", "Board alive: %s", g_relayLastResp);
+  else
+    testStepFail("Relay_Ping", "No response from relay board on COM%d", RELAY_COM_PORT);
+}
+
+testfunction Relay_On(int ch)
+{
+  char cmd[32];
+  snprintf(cmd, elcount(cmd), "ON %d", ch);
+  if (Relay_SendCmd(cmd, 500) == 1)
+    testStepPass("Relay_On", "Channel %d ON", ch);
+  else
+    testStepFail("Relay_On", "Failed to turn ON channel %d", ch);
+}
+
+testfunction Relay_Off(int ch)
+{
+  char cmd[32];
+  snprintf(cmd, elcount(cmd), "OFF %d", ch);
+  if (Relay_SendCmd(cmd, 500) == 1)
+    testStepPass("Relay_Off", "Channel %d OFF", ch);
+  else
+    testStepFail("Relay_Off", "Failed to turn OFF channel %d", ch);
+}
+
+testfunction Relay_AllOff()
+{
+  if (Relay_SendCmd("ALL OFF", 500) == 1)
+    testStepPass("Relay_AllOff", "All 8 relays OFF");
+  else
+    testStepFail("Relay_AllOff", "Failed ALL OFF");
+}
+
+testfunction Relay_Pulse(int ch, dword durationMs)
+{
+  char cmd[32];
+  snprintf(cmd, elcount(cmd), "PULSE %d %lu", ch, durationMs);
+  if (Relay_SendCmd(cmd, 500) == 1)
+    testStepPass("Relay_Pulse", "Channel %d pulsed %lu ms", ch, durationMs);
+  else
+    testStepFail("Relay_Pulse", "Failed PULSE ch=%d ms=%lu", ch, durationMs);
+}
+
+testfunction Relay_Cycle(int ch, dword offDurationMs)
+{
+  char cmd[32];
+  snprintf(cmd, elcount(cmd), "CYCLE %d %lu", ch, offDurationMs);
+  if (Relay_SendCmd(cmd, 500) == 1)
+    testStepPass("Relay_Cycle", "Channel %d power-cycled %lu ms", ch, offDurationMs);
+  else
+    testStepFail("Relay_Cycle", "Failed CYCLE ch=%d ms=%lu", ch, offDurationMs);
+}
